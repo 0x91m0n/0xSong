@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.MediaItem
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
 import xyz.x91m0n.oxsong.data.db.TrackEntity
 import xyz.x91m0n.oxsong.data.prefs.ReplayGainMode
 import xyz.x91m0n.oxsong.data.repo.MusicRepository
+import xyz.x91m0n.oxsong.data.scanner.LrcParser
 import xyz.x91m0n.oxsong.data.scanner.LyricLine
 import xyz.x91m0n.oxsong.data.scanner.WaveformExtractor
 import xyz.x91m0n.oxsong.domain.shuffle.ShuffleMode
@@ -47,7 +49,8 @@ enum class PlaybackSourceKind {
     ARTIST,
     FOLDER,
     LIBRARY,
-    MIX
+    MIX,
+    SYNC_PLAY
 }
 
 @Immutable
@@ -69,13 +72,26 @@ data class PlaybackSource(
             PlaybackSourceKind.FOLDER -> "Папка · $title"
             PlaybackSourceKind.LIBRARY -> title
             PlaybackSourceKind.MIX -> "Подборка · $title"
+            PlaybackSourceKind.SYNC_PLAY -> "SyncPlay · $title"
         }
 }
 
 @Immutable
 data class QueueItemUi(
     val track: TrackEntity,
-    val reason: String = "Очередь"
+    val reason: String = "Очередь",
+    val isRemoteStream: Boolean = false,
+    val remoteArtUrl: String? = null,
+    val remoteLyrics: String? = null
+)
+
+data class PlaybackSyncEvent(
+    val action: String, // "PLAY" | "PAUSE" | "SEEK" | "TRACK"
+    val track: TrackEntity? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val queueIndex: Int = -1,
+    val queueSize: Int = 0
 )
 
 @Immutable
@@ -143,10 +159,21 @@ class PlaybackController(
     private var trackLoadJob: Job? = null
     private var trackStartedAtMs: Long = 0L
     private var trackStartedTrack: TrackEntity? = null
+    private var trackStartedRemote: Boolean = false
+    private var accumulatedPlayedMs: Long = 0L
+    private var playingSegmentStartElapsedMs: Long = 0L
+    private var lastRecordedSegmentKey: String? = null
     private var lastBaseVolume: Float = 1f
-    private var pendingServiceStart: (() -> Unit)? = null
+    private var syncSpeedMultiplier: Float = 1.0f
+    private val pendingServiceActions = mutableListOf<() -> Unit>()
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var unshuffledSnapshot: List<QueueItemUi> = emptyList()
+
+    @Volatile
+    var onLocalPlaybackAction: ((PlaybackSyncEvent) -> Unit)? = null
+
+    @Volatile
+    var chronicSkipIdsProvider: () -> Set<Long> = { emptySet() }
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -237,8 +264,41 @@ class PlaybackController(
         }
     }
 
+    private fun flushActivePlayTimer() {
+        if (playingSegmentStartElapsedMs > 0L) {
+            accumulatedPlayedMs += (SystemClock.elapsedRealtime() - playingSegmentStartElapsedMs).coerceAtLeast(0L)
+            playingSegmentStartElapsedMs = 0L
+        }
+    }
+
+    private fun recordOutgoingSegment(isNaturalEnd: Boolean) {
+        val devMode = repository.settingsStore.settings.value.devModeEnabled
+        val prevTrack = trackStartedTrack ?: return
+        val prevStart = trackStartedAtMs
+        if (devMode || trackStartedRemote || prevStart <= 0L) return
+
+        val segKey = "${prevTrack.id}_$prevStart"
+        if (lastRecordedSegmentKey == segKey) return
+        lastRecordedSegmentKey = segKey
+
+        flushActivePlayTimer()
+        val playedMs = accumulatedPlayedMs.coerceAtLeast(0L)
+        val skipThresholdMs = repository.settingsStore.settings.value.skipThresholdSec * 1000L
+        val wasSkipped = !isNaturalEnd && playedMs < skipThresholdMs && prevTrack.durationMs > 45_000L
+        scope.launch(Dispatchers.IO) {
+            repository.recordListeningEvent(prevTrack, prevStart, playedMs, wasSkipped)
+        }
+    }
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                if (playingSegmentStartElapsedMs == 0L) {
+                    playingSegmentStartElapsedMs = SystemClock.elapsedRealtime()
+                }
+            } else {
+                flushActivePlayTimer()
+            }
             exoPlayer?.let { syncUiPlayingState(it) }
         }
 
@@ -249,35 +309,26 @@ class PlaybackController(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val player = exoPlayer ?: return
             val newIdx = player.currentMediaItemIndex
-            val prevTrack = trackStartedTrack
-            val prevStart = trackStartedAtMs
-            val devMode = repository.settingsStore.settings.value.devModeEnabled
-            if (!devMode && prevTrack != null && prevStart > 0L) {
-                val playedMs = (System.currentTimeMillis() - prevStart).coerceAtLeast(0L)
-                val skipThresholdMs = repository.settingsStore.settings.value.skipThresholdSec * 1000L
-                val isNaturalEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
-                val wasSkipped = !isNaturalEnd && playedMs < skipThresholdMs && prevTrack.durationMs > 45_000L
-                scope.launch(Dispatchers.IO) {
-                    repository.recordListeningEvent(prevTrack, prevStart, playedMs, wasSkipped)
-                }
-            }
+            val isNaturalEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            recordOutgoingSegment(isNaturalEnd = isNaturalEnd)
 
             val queue = _state.value.queue
             if (newIdx in queue.indices) {
                 val item = queue[newIdx]
-                if (_state.value.sleepTimerMode == SleepTimerMode.END_OF_TRACK &&
-                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
-                ) {
+                if (_state.value.sleepTimerMode == SleepTimerMode.END_OF_TRACK && isNaturalEnd) {
                     player.pause()
                     player.volume = 1f
                     _state.update { it.copy(sleepTimerMode = SleepTimerMode.OFF, sleepTimerRemainingSec = 0) }
                 }
-                onTrackActive(item.track, newIdx)
-                if (_state.value.shuffleEnabled) {
+                if (trackStartedTrack?.id != item.track.id || trackStartedAtMs <= 0L) {
+                    onTrackActive(item.track, newIdx)
+                }
+                if (_state.value.shuffleEnabled && _state.value.source.isWave && !item.isRemoteStream) {
                     scope.launch(Dispatchers.IO) {
                         repository.updateDeckCursor(newIdx)
                     }
                 }
+                emitLocalSync("TRACK", item.track, player.playWhenReady, player.currentPosition.coerceAtLeast(0L), newIdx, queue.size)
             }
         }
 
@@ -304,10 +355,14 @@ class PlaybackController(
         exoPlayer = player
         player.addListener(playerListener)
         player.repeatMode = mapRepeatMode(_state.value.repeatMode)
-        player.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
+        player.playbackParameters = PlaybackParameters(_state.value.speed * syncSpeedMultiplier, _state.value.pitch)
         startTicker()
-        pendingServiceStart?.invoke()
-        pendingServiceStart = null
+        val toRun = synchronized(pendingServiceActions) {
+            val copy = pendingServiceActions.toList()
+            pendingServiceActions.clear()
+            copy
+        }
+        toRun.forEach { it.invoke() }
     }
 
     fun detachPlayer(player: ExoPlayer) {
@@ -336,11 +391,113 @@ class PlaybackController(
         if (exoPlayer != null) {
             action()
         } else {
-            pendingServiceStart = action
+            synchronized(pendingServiceActions) {
+                pendingServiceActions.add(action)
+            }
             warmUpService()
             runCatching {
                 context.startService(Intent(context, OxSongPlaybackService::class.java))
             }
+        }
+    }
+
+    private fun emitLocalSync(
+        action: String,
+        track: TrackEntity? = _state.value.currentTrack,
+        isPlaying: Boolean = _state.value.isPlaying,
+        positionMs: Long = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _positionMs.value,
+        queueIndex: Int = _state.value.currentIndex,
+        queueSize: Int = _state.value.queue.size
+    ) {
+        onLocalPlaybackAction?.invoke(
+            PlaybackSyncEvent(
+                action = action,
+                track = track,
+                isPlaying = isPlaying,
+                positionMs = positionMs,
+                queueIndex = queueIndex,
+                queueSize = queueSize
+            )
+        )
+    }
+
+    fun getExactPositionMs(): Long = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: _positionMs.value
+
+    fun setSyncSpeedMultiplier(multiplier: Float) {
+        val clamped = multiplier.coerceIn(0.95f, 1.05f)
+        syncSpeedMultiplier = clamped
+        val st = _state.value
+        exoPlayer?.playbackParameters = PlaybackParameters(st.speed * clamped, st.pitch)
+    }
+
+    fun seekToFromSync(positionMs: Long) {
+        val player = exoPlayer ?: return
+        val target = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(1L))
+        player.seekTo(target)
+        _positionMs.value = target
+    }
+
+    fun setPlayingFromSync(playing: Boolean) {
+        val player = exoPlayer ?: return
+        _state.update { it.copy(isPlaying = playing) }
+        if (playing) {
+            player.volume = 1f
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
+    fun playSingleRemoteTrack(
+        track: TrackEntity,
+        remoteArtUrl: String?,
+        rawLrc: String?,
+        startPositionMs: Long,
+        playImmediately: Boolean,
+        sourceTitle: String
+    ) {
+        val item = QueueItemUi(
+            track = track,
+            reason = "SyncPlay",
+            isRemoteStream = true,
+            remoteArtUrl = remoteArtUrl,
+            remoteLyrics = rawLrc
+        )
+        ensureServiceAndRun {
+            val player = exoPlayer ?: return@ensureServiceAndRun
+            recordOutgoingSegment(isNaturalEnd = false)
+            _positionMs.value = startPositionMs.coerceAtLeast(0L)
+            _state.update {
+                it.copy(
+                    queue = listOf(item),
+                    currentIndex = 0,
+                    currentTrack = track,
+                    durationMs = track.durationMs,
+                    isPlaying = playImmediately,
+                    source = PlaybackSource(PlaybackSourceKind.SYNC_PLAY, sourceTitle),
+                    shuffleEnabled = false,
+                    abLoopA = null,
+                    abLoopB = null
+                )
+            }
+            val metadata = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .setAlbumTitle(track.album)
+                .apply {
+                    if (!remoteArtUrl.isNullOrBlank()) setArtworkUri(Uri.parse(remoteArtUrl))
+                }
+                .build()
+            val mediaItem = MediaItem.Builder()
+                .setMediaId("sync_${track.id}")
+                .setUri(Uri.parse(track.contentUri))
+                .setMediaMetadata(metadata)
+                .build()
+            player.setMediaItems(listOf(mediaItem), 0, startPositionMs.coerceAtLeast(0L))
+            player.prepare()
+            player.volume = 1f
+            if (playImmediately) player.play() else player.pause()
+            onTrackActive(track, 0)
         }
     }
 
@@ -398,11 +555,17 @@ class PlaybackController(
         scope.launch {
             repository.settingsStore.update { it.copy(shuffleMode = mode) }
             val currentId = _state.value.currentTrack?.id
+            val demoteIds = if (source.isWave && repository.settingsStore.settings.value.demoteChronicSkipsInWave) {
+                chronicSkipIdsProvider()
+            } else {
+                emptySet()
+            }
             val queueItems = if (persistAsLibraryDeck) {
                 val (_, entries) = repository.dealNewDeck(
                     mode = mode,
                     tracksOverride = tracks,
-                    lastPlayedTrackId = currentId
+                    lastPlayedTrackId = currentId,
+                    chronicSkipTrackIds = demoteIds
                 )
                 val byId = tracks.associateBy { it.id }
                 entries.mapNotNull { entry ->
@@ -412,7 +575,8 @@ class PlaybackController(
                 val dealt = repository.shuffleEngine.dealDeck(
                     tracks = tracks,
                     mode = mode,
-                    lastPlayedTrackId = currentId
+                    lastPlayedTrackId = currentId,
+                    chronicSkipTrackIds = demoteIds
                 )
                 val byId = tracks.associateBy { it.id }
                 dealt.entries.mapNotNull { entry ->
@@ -583,10 +747,12 @@ class PlaybackController(
         val player = exoPlayer ?: return
         val queue = _state.value.queue
         if (index !in queue.indices) return
+        recordOutgoingSegment(isNaturalEnd = false)
         _state.update { it.copy(isPlaying = true) }
         player.seekToDefaultPosition(index)
         player.play()
         onTrackActive(queue[index].track, index)
+        emitLocalSync("TRACK", queue[index].track, true, 0L, index, queue.size)
     }
 
     fun removeFromQueue(index: Int) {
@@ -615,6 +781,11 @@ class PlaybackController(
             player.volume = 1f
             player.play()
         }
+        emitLocalSync(
+            action = if (willPlay) "PLAY" else "PAUSE",
+            isPlaying = willPlay,
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+        )
     }
 
     fun next() {
@@ -643,6 +814,7 @@ class PlaybackController(
         val target = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(1L))
         player.seekTo(target)
         _positionMs.value = target
+        emitLocalSync(action = "SEEK", positionMs = target)
     }
 
     fun cycleRepeatMode() {
@@ -658,7 +830,7 @@ class PlaybackController(
     fun setSpeedAndPitch(speed: Float, pitch: Float) {
         val s = speed.coerceIn(0.5f, 2.0f)
         val p = pitch.coerceIn(0.5f, 2.0f)
-        exoPlayer?.playbackParameters = PlaybackParameters(s, p)
+        exoPlayer?.playbackParameters = PlaybackParameters(s * syncSpeedMultiplier, p)
         _state.update { it.copy(speed = s, pitch = p) }
     }
 
@@ -786,9 +958,21 @@ class PlaybackController(
     }
 
     private fun onTrackActive(track: TrackEntity, index: Int) {
+        val activeItem = _state.value.queue.getOrNull(index)
+        val isRemote = activeItem?.isRemoteStream == true || track.contentUri.startsWith("http")
+
         trackStartedTrack = track
+        trackStartedRemote = isRemote
         trackStartedAtMs = System.currentTimeMillis()
-        _positionMs.value = 0L
+        accumulatedPlayedMs = 0L
+        playingSegmentStartElapsedMs = if (exoPlayer?.isPlaying == true) SystemClock.elapsedRealtime() else 0L
+        _positionMs.value = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+
+        val initialLyrics = if (isRemote) {
+            activeItem?.remoteLyrics?.takeIf { it.isNotBlank() }?.let { LrcParser.parse(it) }.orEmpty()
+        } else {
+            emptyList()
+        }
 
         _state.update {
             it.copy(
@@ -797,14 +981,18 @@ class PlaybackController(
                 durationMs = track.durationMs,
                 abLoopA = null,
                 abLoopB = null,
-                lyrics = emptyList(),
+                lyrics = initialLyrics,
                 lyricsLoading = false
             )
         }
         applyReplayGainForCurrent()
 
-        // Cancel any previous in-flight secondary I/O & debounce by 220ms for silky rapid skipping
         trackLoadJob?.cancel()
+        if (isRemote) {
+            xyz.x91m0n.oxsong.widget.OxSongWidgetProvider.updateAll(context, _state.value)
+            return
+        }
+
         trackLoadJob = scope.launch(Dispatchers.IO) {
             val qNow = _state.value.queue
             // Immediately preload next 5 + previous 2 album covers (720px + 160px) via MediaStore thumbnail cache

@@ -9,6 +9,7 @@ import coil.request.ImageRequest
 import xyz.x91m0n.oxsong.data.cache.MediaCacheCompiler
 import xyz.x91m0n.oxsong.data.db.OxSongDatabase
 import xyz.x91m0n.oxsong.data.db.TrackEntity
+import xyz.x91m0n.oxsong.data.p2p.P2pTransferManager
 import xyz.x91m0n.oxsong.data.prefs.SettingsStore
 import xyz.x91m0n.oxsong.data.repo.MusicRepository
 import xyz.x91m0n.oxsong.data.scanner.MediaStoreScanner
@@ -18,6 +19,7 @@ import xyz.x91m0n.oxsong.data.scanner.WaveformExtractor
 import xyz.x91m0n.oxsong.playback.PlaybackController
 import xyz.x91m0n.oxsong.playback.dsp.AudioDeviceMonitor
 import xyz.x91m0n.oxsong.playback.dsp.TenBandEqAudioProcessor
+import xyz.x91m0n.oxsong.playback.sync.SyncPlayController
 
 class OxSongApp : Application(), ImageLoaderFactory {
     lateinit var database: OxSongDatabase
@@ -33,6 +35,10 @@ class OxSongApp : Application(), ImageLoaderFactory {
     lateinit var sharedImageLoader: ImageLoader
         private set
     lateinit var cacheCompiler: MediaCacheCompiler
+        private set
+    lateinit var p2pTransferManager: P2pTransferManager
+        private set
+    lateinit var syncPlayController: SyncPlayController
         private set
 
     override fun onCreate() {
@@ -61,6 +67,16 @@ class OxSongApp : Application(), ImageLoaderFactory {
             context = this,
             repository = repository,
             imageLoader = sharedImageLoader
+        )
+        p2pTransferManager = P2pTransferManager(
+            context = this,
+            repository = repository
+        )
+        syncPlayController = SyncPlayController(
+            context = this,
+            repository = repository,
+            playbackController = playbackController,
+            p2pManager = p2pTransferManager
         )
     }
 

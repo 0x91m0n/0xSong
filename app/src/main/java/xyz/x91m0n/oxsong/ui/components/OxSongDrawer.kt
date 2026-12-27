@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +61,7 @@ fun OxSongDrawerContent(
     activeDeviceBadge: String,
     activeRoute: String,
     cacheCompilingPercent: Int? = null,
+    p2pLive: Boolean = false,
     onNavigate: (String) -> Unit,
     onRescan: () -> Unit,
     onShowAbout: () -> Unit
@@ -129,6 +131,13 @@ fun OxSongDrawerContent(
             DrawerItem(Icons.Default.Shuffle, "Перемешивание", null, true, activeRoute == "shuffle_lab") { onNavigate("shuffle_lab") }
             DrawerItem(Icons.Default.Equalizer, "Эквалайзер", activeDeviceBadge, false, activeRoute == "equalizer") { onNavigate("equalizer") }
             DrawerItem(Icons.Default.Timeline, "Audio DNA", null, false, activeRoute == "stats") { onNavigate("stats") }
+            DrawerItem(
+                Icons.Default.Wifi,
+                "Wi-Fi и SyncPlay",
+                if (p2pLive) "LIVE" else "P2P",
+                p2pLive,
+                activeRoute == "p2p_sync"
+            ) { onNavigate("p2p_sync") }
             DrawerItem(Icons.Default.AutoAwesome, "Итоги года 2026", "2026", true, activeRoute == "year_review") { onNavigate("year_review") }
             DrawerItem(Icons.Default.Animation, "Лаборатория анимаций", "LAB", true, activeRoute == "animation_lab") { onNavigate("animation_lab") }
             DrawerItem(

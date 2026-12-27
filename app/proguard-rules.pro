@@ -14,8 +14,12 @@
 }
 -keep,includedescriptorclasses class xyz.x91m0n.oxsong.data.prefs.**$$serializer { *; }
 -keep,includedescriptorclasses class xyz.x91m0n.oxsong.domain.shuffle.**$$serializer { *; }
+-keep,includedescriptorclasses class xyz.x91m0n.oxsong.data.p2p.**$$serializer { *; }
+-keep,includedescriptorclasses class xyz.x91m0n.oxsong.playback.sync.**$$serializer { *; }
 -keep class xyz.x91m0n.oxsong.data.prefs.** { *; }
 -keep class xyz.x91m0n.oxsong.domain.shuffle.** { *; }
+-keep class xyz.x91m0n.oxsong.data.p2p.** { *; }
+-keep class xyz.x91m0n.oxsong.playback.sync.** { *; }
 
 # Playback, DSP & Home Screen Widget
 -keep class xyz.x91m0n.oxsong.playback.** { *; }

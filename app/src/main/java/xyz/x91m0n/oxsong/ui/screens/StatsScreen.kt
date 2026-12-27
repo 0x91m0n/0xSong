@@ -52,6 +52,7 @@ fun StatsScreen(
     yearReview: YearReviewReport? = null,
     onBack: () -> Unit,
     onOpenYearReview: () -> Unit = {},
+    onForgiveSkips: (TrackEntity) -> Unit = {},
     onExcludeFromShuffle: (TrackEntity) -> Unit
 ) {
     val pal = LocalOxPalette.current
@@ -61,7 +62,7 @@ fun StatsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(pal.background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 110.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 156.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -230,10 +231,10 @@ fun StatsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Радар скипов (${dna.skipRadar.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = pal.danger)
+                Text("Кладбище скипов (${dna.skipRadar.size})", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = pal.danger)
                 if (dna.skipRadar.isEmpty()) {
                     Text(
-                        "Пока нет треков с частыми ранними пропусками (нужно ≥ 3 попыток и > 60% скипов).",
+                        "Чисто. В хронические попадают только треки (не из «Нравится»), пропущенные ≤ 15 сек минимум 3 раза в разные дни.",
                         style = MaterialTheme.typography.bodySmall,
                         color = pal.textSecondary
                     )
@@ -245,11 +246,29 @@ fun StatsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(candidate.track.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium), color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("Скипнут ${candidate.skipRatePercent}% (${candidate.totalAttempts} попыток)", fontSize = 11.sp, color = pal.textSecondary)
+                                Text(
+                                    text = candidate.track.title + if (candidate.isChronic) " · хрон." else "",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = if (candidate.isChronic) pal.danger else pal.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val detail = buildString {
+                                    if (candidate.earlySkipCount > 0) {
+                                        append("Ранних: ${candidate.earlySkipCount} за ${candidate.distinctSkipDays} дн. · в ср. ${formatTimeMs(candidate.avgSkipPositionMs)}")
+                                    } else {
+                                        append("Скипнут ${candidate.skipRatePercent}% (${candidate.totalAttempts} попыток)")
+                                    }
+                                }
+                                Text(detail, fontSize = 11.sp, color = pal.textSecondary)
                             }
-                            TextButton(onClick = { onExcludeFromShuffle(candidate.track) }) {
-                                Text("Убрать", fontSize = 12.sp, color = pal.danger)
+                            Row {
+                                TextButton(onClick = { onForgiveSkips(candidate.track) }) {
+                                    Text("Простить", fontSize = 11.sp, color = pal.accent)
+                                }
+                                TextButton(onClick = { onExcludeFromShuffle(candidate.track) }) {
+                                    Text("Скрыть", fontSize = 11.sp, color = pal.danger)
+                                }
                             }
                         }
                     }

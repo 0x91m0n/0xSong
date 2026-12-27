@@ -59,6 +59,7 @@ fun CollectionHubScreen(
     onImportAutoPlaylists: () -> Unit = {},
     onOpenFolderSources: () -> Unit = {},
     onOpenYearReview: () -> Unit = {},
+    onForgiveSkips: (TrackEntity) -> Unit = {},
     onExcludeFromShuffle: (TrackEntity) -> Unit
 ) {
     val pal = LocalOxPalette.current
@@ -128,6 +129,7 @@ fun CollectionHubScreen(
                     yearReview = yearReview,
                     onBack = { section = CollectionSection.PLAYLISTS },
                     onOpenYearReview = onOpenYearReview,
+                    onForgiveSkips = onForgiveSkips,
                     onExcludeFromShuffle = onExcludeFromShuffle
                 )
             }

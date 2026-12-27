@@ -32,7 +32,8 @@ class ShuffleEngine(
         mode: ShuffleMode,
         nowMs: Long = System.currentTimeMillis(),
         lastPlayedTrackId: Long? = null,
-        cycleNumber: Int = 1
+        cycleNumber: Int = 1,
+        chronicSkipTrackIds: Set<Long> = emptySet()
     ): DealtDeck {
         val eligible = tracks.filterNot { it.isExcludedFromShuffle }.ifEmpty { tracks }
         if (eligible.isEmpty()) {
@@ -45,10 +46,20 @@ class ShuffleEngine(
             )
         }
 
+        // Favorites are always immune to chronic-skip demotion.
+        val demoteIds = if (chronicSkipTrackIds.isEmpty()) {
+            emptySet()
+        } else {
+            eligible
+                .filter { it.id in chronicSkipTrackIds && !it.isFavorite }
+                .map { it.id }
+                .toSet()
+        }
+
         val ordered: List<DealtTrack> = when (mode) {
-            ShuffleMode.TRUE_CSPRNG_DECK -> dealTrueCsprngDeck(eligible, lastPlayedTrackId)
-            ShuffleMode.ANTI_CLUMP_FAIR -> dealAntiClumpFair(eligible, lastPlayedTrackId)
-            ShuffleMode.FORGOTTEN_GEMS -> dealForgottenGems(eligible, nowMs, lastPlayedTrackId)
+            ShuffleMode.TRUE_CSPRNG_DECK -> dealTrueCsprngDeckWithDemotion(eligible, lastPlayedTrackId, demoteIds)
+            ShuffleMode.ANTI_CLUMP_FAIR -> dealAntiClumpFairWithDemotion(eligible, lastPlayedTrackId, demoteIds)
+            ShuffleMode.FORGOTTEN_GEMS -> dealForgottenGems(eligible, nowMs, lastPlayedTrackId, demoteIds)
             ShuffleMode.PURE_MEMORYLESS -> dealMemoryless(eligible, lastPlayedTrackId)
         }
 
@@ -62,6 +73,36 @@ class ShuffleEngine(
             consecutiveArtistClumps = clumps,
             entries = ordered
         )
+    }
+
+    private fun dealTrueCsprngDeckWithDemotion(
+        tracks: List<TrackEntity>,
+        lastPlayedTrackId: Long?,
+        demoteIds: Set<Long>
+    ): List<DealtTrack> {
+        if (demoteIds.isEmpty() || demoteIds.size >= tracks.size) {
+            return dealTrueCsprngDeck(tracks, lastPlayedTrackId)
+        }
+        val mainPool = tracks.filterNot { it.id in demoteIds }
+        val tailPool = tracks.filter { it.id in demoteIds }
+        val mainDealt = dealTrueCsprngDeck(mainPool, lastPlayedTrackId)
+        val tailDealt = dealTrueCsprngDeck(tailPool, null).map { it.copy(reason = "В хвост (скипы)") }
+        return mainDealt + tailDealt
+    }
+
+    private fun dealAntiClumpFairWithDemotion(
+        tracks: List<TrackEntity>,
+        lastPlayedTrackId: Long?,
+        demoteIds: Set<Long>
+    ): List<DealtTrack> {
+        if (demoteIds.isEmpty() || demoteIds.size >= tracks.size) {
+            return dealAntiClumpFair(tracks, lastPlayedTrackId)
+        }
+        val mainPool = tracks.filterNot { it.id in demoteIds }
+        val tailPool = tracks.filter { it.id in demoteIds }
+        val mainDealt = dealAntiClumpFair(mainPool, lastPlayedTrackId)
+        val tailDealt = dealAntiClumpFair(tailPool, null).map { it.copy(reason = "В хвост (скипы)") }
+        return mainDealt + tailDealt
     }
 
     private fun dealTrueCsprngDeck(
@@ -147,7 +188,8 @@ class ShuffleEngine(
     private fun dealForgottenGems(
         tracks: List<TrackEntity>,
         nowMs: Long,
-        lastPlayedTrackId: Long?
+        lastPlayedTrackId: Long?,
+        demoteIds: Set<Long> = emptySet()
     ): List<DealtTrack> {
         val weighted = tracks.map { track ->
             val daysSinceLast = if (track.lastPlayedAtMs <= 0L) {
@@ -155,8 +197,9 @@ class ShuffleEngine(
             } else {
                 max(0.0, (nowMs - track.lastPlayedAtMs).toDouble() / MS_PER_DAY)
             }
+            val chronicFactor = if (track.id in demoteIds) 2.5 else 1.0
             val weight = (1.0 + ln(1.0 + daysSinceLast)) /
-                ((1.0 + track.playCount).pow(0.85) * (1.0 + 0.6 * track.skipRate))
+                ((1.0 + track.playCount).pow(0.85) * (1.0 + 0.6 * track.skipRate) * chronicFactor)
             // Clamp u away from 0 to avoid ln(0)
             val u = random.nextDouble().coerceIn(1e-12, 1.0 - 1e-12)
             val key = ln(u) / weight.coerceAtLeast(1e-6)
@@ -173,6 +216,7 @@ class ShuffleEngine(
 
         return weighted.map { (_, daysSince, track) ->
             val reason = when {
+                track.id in demoteIds -> "В хвост (скипы)"
                 track.playCount == 0 -> "0 прослушиваний"
                 track.lastPlayedAtMs <= 0L -> "Забытая полка"
                 daysSince >= 7 -> "Не играл $daysSince дн."

@@ -1,5 +1,6 @@
 package xyz.x91m0n.oxsong.data.repo
 
+import android.net.Uri
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -44,13 +45,48 @@ class MusicRepository(
     val playlistRefsFlow: Flow<List<PlaylistTrackCrossRef>> = db.playlistDao().observeAllCrossRefs()
     val deckMetaFlow: Flow<ShuffleDeckMetaEntity?> = db.shuffleDeckDao().observeMeta(LIBRARY_POOL_KEY)
     val deckEntriesFlow: Flow<List<ShuffleDeckEntryEntity>> = db.shuffleDeckDao().observeEntries(LIBRARY_POOL_KEY)
-    val recentEventsFlow: Flow<List<PlayEventEntity>> = db.playEventDao().observeRecent(600)
+    val recentEventsFlow: Flow<List<PlayEventEntity>> = db.playEventDao().observeRecent(4000)
     val eqProfilesFlow: Flow<List<EqProfileEntity>> = db.eqProfileDao().observeAll()
     val artistCacheFlow: Flow<List<ArtistCacheEntity>> = db.artistCacheDao().observeAll()
     val settingsFlow: Flow<AppSettings> = settingsStore.settings
 
     suspend fun scanLibrary(): Int {
         return scanner.scanLibrary(settingsStore.settings.value.minTrackDurationSec)
+    }
+
+    suspend fun importSingleMediaUri(
+        uri: Uri,
+        fallbackTitle: String? = null,
+        fallbackArtist: String? = null,
+        fallbackAlbum: String? = null,
+        fallbackDurationMs: Long = 0L,
+        fallbackFileName: String? = null,
+        fallbackMimeType: String? = null,
+        rawLrc: String? = null
+    ): TrackEntity? {
+        val imported = scanner.importSingleUri(
+            uri = uri,
+            fallbackTitle = fallbackTitle,
+            fallbackArtist = fallbackArtist,
+            fallbackAlbum = fallbackAlbum,
+            fallbackDurationMs = fallbackDurationMs,
+            fallbackFileName = fallbackFileName,
+            fallbackMimeType = fallbackMimeType
+        ) ?: return null
+        if (!rawLrc.isNullOrBlank()) {
+            db.trackDao().updateLyrics(imported.id, rawLrc)
+            return imported.copy(embeddedLyrics = rawLrc)
+        }
+        return imported
+    }
+
+    suspend fun resolveLyricsRaw(track: TrackEntity): String? {
+        return track.embeddedLyrics?.takeIf { it.isNotBlank() } ?: scanner.findSidecarLrc(track)
+    }
+
+    suspend fun forgiveTrackSkips(trackId: Long) {
+        db.trackDao().resetTrackSkips(trackId)
+        db.playEventDao().deleteSkipsForTrack(trackId)
     }
 
     suspend fun probePendingBatch(limit: Int = 50): Int = scanner.probePendingBatch(limit)
@@ -179,17 +215,24 @@ class MusicRepository(
         poolKey: String = LIBRARY_POOL_KEY,
         mode: ShuffleMode = settingsStore.settings.value.shuffleMode,
         tracksOverride: List<TrackEntity>? = null,
-        lastPlayedTrackId: Long? = null
+        lastPlayedTrackId: Long? = null,
+        chronicSkipTrackIds: Set<Long> = emptySet()
     ): Pair<ShuffleDeckMetaEntity, List<ShuffleDeckEntryEntity>> {
         val tracks = tracksOverride ?: db.trackDao().getAll()
         val prevMeta = db.shuffleDeckDao().getMeta(poolKey)
         val nextCycle = (prevMeta?.cycleNumber ?: 0) + 1
+        val effectiveDemoteIds = if (settingsStore.settings.value.demoteChronicSkipsInWave) {
+            chronicSkipTrackIds
+        } else {
+            emptySet()
+        }
         val dealt = shuffleEngine.dealDeck(
             tracks = tracks,
             mode = mode,
             nowMs = System.currentTimeMillis(),
             lastPlayedTrackId = lastPlayedTrackId,
-            cycleNumber = nextCycle
+            cycleNumber = nextCycle,
+            chronicSkipTrackIds = effectiveDemoteIds
         )
         val meta = ShuffleDeckMetaEntity(
             poolKey = poolKey,

@@ -75,6 +75,7 @@ fun TracksScreen(
     onToggleFavorite: (TrackEntity) -> Unit,
     onToggleShuffleExclude: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
+    onShareOverWifi: ((TrackEntity) -> Unit)? = null,
     onShowInspector: (TrackEntity) -> Unit
 ) {
     val pal = LocalOxPalette.current
@@ -253,6 +254,7 @@ fun TracksScreen(
                         onToggleFavorite = { onToggleFavorite(track) },
                         onToggleShuffleExclude = { onToggleShuffleExclude(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) },
+                        onShareOverWifi = onShareOverWifi?.let { cb -> { cb(track) } },
                         onShowInspector = { onShowInspector(track) }
                     )
                 }

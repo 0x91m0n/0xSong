@@ -93,6 +93,8 @@ data class AppSettings(
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val shuffleMode: ShuffleMode = ShuffleMode.TRUE_CSPRNG_DECK,
     val skipThresholdSec: Int = 25,
+    val earlySkipThresholdSec: Int = 15,
+    val demoteChronicSkipsInWave: Boolean = false,
     val showWaveformSeekbar: Boolean = false,
     val autoFetchOnlineMetadata: Boolean = true,
     val minTrackDurationSec: Int = 5,

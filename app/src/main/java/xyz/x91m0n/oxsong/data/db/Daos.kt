@@ -81,6 +81,9 @@ interface TrackDao {
     @Query("UPDATE tracks SET playCount = 0, skipCount = 0, lastPlayedAtMs = 0")
     suspend fun resetAllListeningStats()
 
+    @Query("UPDATE tracks SET skipCount = 0 WHERE id = :trackId")
+    suspend fun resetTrackSkips(trackId: Long)
+
     @Query(
         "UPDATE tracks SET isFavorite = :fav, isExcludedFromShuffle = :excluded, " +
             "playCount = :playCount, skipCount = :skipCount, lastPlayedAtMs = :lastPlayed WHERE id = :trackId"
@@ -176,7 +179,7 @@ interface ShuffleDeckDao {
 @Dao
 interface PlayEventDao {
     @Query("SELECT * FROM play_events ORDER BY startedAtMs DESC LIMIT :limit")
-    fun observeRecent(limit: Int = 500): Flow<List<PlayEventEntity>>
+    fun observeRecent(limit: Int = 5000): Flow<List<PlayEventEntity>>
 
     @Query("SELECT * FROM play_events ORDER BY startedAtMs DESC")
     suspend fun getAll(): List<PlayEventEntity>
@@ -189,6 +192,9 @@ interface PlayEventDao {
 
     @Query("DELETE FROM play_events")
     suspend fun deleteAll()
+
+    @Query("DELETE FROM play_events WHERE trackId = :trackId AND wasSkipped = 1")
+    suspend fun deleteSkipsForTrack(trackId: Long)
 }
 
 @Dao

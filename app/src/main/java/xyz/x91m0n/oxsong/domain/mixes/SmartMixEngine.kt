@@ -33,7 +33,11 @@ data class ArtistStat(
 data class SkipCandidate(
     val track: TrackEntity,
     val skipRatePercent: Int,
-    val totalAttempts: Int
+    val totalAttempts: Int,
+    val earlySkipCount: Int = 0,
+    val distinctSkipDays: Int = 0,
+    val avgSkipPositionMs: Long = 0L,
+    val isChronic: Boolean = false
 )
 
 data class AlbumStat(
@@ -253,21 +257,44 @@ class SmartMixEngine(
             .sortedByDescending { it.playCount }
             .take(6)
 
+        val earlySkipsByTrack = events
+            .filter { it.wasSkipped && it.playedMs in 0..EARLY_SKIP_THRESHOLD_MS }
+            .groupBy { it.trackId }
+
         val skipRadar = tracks
             .filter { !it.isExcludedFromShuffle }
             .mapNotNull { track ->
+                val earlyList = earlySkipsByTrack[track.id].orEmpty()
+                val earlyCount = earlyList.size
+                val distinctDays = earlyList.map { it.startedAtMs / MS_PER_DAY }.distinct().size
+                val avgSkipPos = if (earlyCount > 0) earlyList.sumOf { it.playedMs } / earlyCount else 0L
                 val attempts = track.playCount + track.skipCount
-                if (attempts >= 3 && track.skipRate >= 0.60) {
+                val isChronic = !track.isFavorite &&
+                    earlyCount >= 3 &&
+                    distinctDays >= 2 &&
+                    track.skipRate >= 0.60
+                val qualifies = isChronic ||
+                    (!track.isFavorite && earlyCount >= 2) ||
+                    (!track.isFavorite && attempts >= 3 && track.skipRate >= 0.60)
+                if (qualifies) {
                     SkipCandidate(
                         track = track,
                         skipRatePercent = (track.skipRate * 100).toInt(),
-                        totalAttempts = attempts
+                        totalAttempts = maxOf(attempts, earlyCount),
+                        earlySkipCount = earlyCount,
+                        distinctSkipDays = distinctDays,
+                        avgSkipPositionMs = avgSkipPos,
+                        isChronic = isChronic
                     )
                 } else {
                     null
                 }
             }
-            .sortedByDescending { it.skipRatePercent }
+            .sortedWith(
+                compareByDescending<SkipCandidate> { it.isChronic }
+                    .thenByDescending { it.earlySkipCount }
+                    .thenByDescending { it.skipRatePercent }
+            )
 
         return AudioDnaReport(
             totalTracks = totalTracks,
@@ -439,5 +466,33 @@ class SmartMixEngine(
 
     companion object {
         private const val MS_PER_DAY = 86_400_000L
+        const val EARLY_SKIP_THRESHOLD_MS = 15_000L
+
+        /**
+         * Vibe-aware filter: flags a track as chronically skipped ONLY when it was skipped
+         * early (<= earlyThresholdMs) at least 3 times across at least 2 distinct calendar days,
+         * has overall skipRate >= 60%, and is NOT favorited.
+         */
+        fun computeChronicSkipIds(
+            tracks: List<TrackEntity>,
+            events: List<PlayEventEntity>,
+            earlyThresholdMs: Long = EARLY_SKIP_THRESHOLD_MS
+        ): Set<Long> {
+            val earlyByTrack = events
+                .filter { it.wasSkipped && it.playedMs in 0..earlyThresholdMs }
+                .groupBy { it.trackId }
+            if (earlyByTrack.isEmpty()) return emptySet()
+
+            return tracks
+                .filter { track ->
+                    if (track.isFavorite || track.isExcludedFromShuffle) return@filter false
+                    val list = earlyByTrack[track.id].orEmpty()
+                    if (list.size < 3) return@filter false
+                    val distinctDays = list.map { it.startedAtMs / MS_PER_DAY }.distinct().size
+                    distinctDays >= 2 && track.skipRate >= 0.60
+                }
+                .map { it.id }
+                .toSet()
+        }
     }
 }

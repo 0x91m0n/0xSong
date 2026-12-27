@@ -163,6 +163,7 @@ fun PlaylistDetailScreen(
     onPlayTrack: (List<TrackEntity>, TrackEntity) -> Unit,
     onShuffleTracks: (List<TrackEntity>) -> Unit,
     onAddAllToFavorites: () -> Unit,
+    onSharePlaylistOverWifi: () -> Unit = {},
     onRenamePlaylist: (String) -> Unit,
     onDeletePlaylist: () -> Unit,
     onAddTracksToPlaylist: (List<Long>) -> Unit,
@@ -245,6 +246,13 @@ fun PlaylistDetailScreen(
                         }
                     )
                     if (playlistTracks.isNotEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Отправить по Wi-Fi", color = pal.textPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onSharePlaylistOverWifi()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Добавить все в «Нравится»", color = pal.textPrimary) },
                             onClick = {

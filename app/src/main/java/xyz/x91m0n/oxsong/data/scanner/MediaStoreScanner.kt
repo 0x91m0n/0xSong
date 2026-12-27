@@ -178,6 +178,144 @@ class MediaStoreScanner(
         flacInfo
     }
 
+    /**
+     * Incrementally inserts/updates a single newly received MediaStore audio URI
+     * without rescanning the entire library.
+     */
+    suspend fun importSingleUri(
+        uri: Uri,
+        fallbackTitle: String? = null,
+        fallbackArtist: String? = null,
+        fallbackAlbum: String? = null,
+        fallbackDurationMs: Long = 0L,
+        fallbackFileName: String? = null,
+        fallbackMimeType: String? = null
+    ): TrackEntity? = withContext(Dispatchers.IO) {
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.DATE_ADDED)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.MIME_TYPE)
+            add(MediaStore.Audio.Media.YEAR)
+            add(MediaStore.Audio.Media.TRACK)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+                add(MediaStore.Audio.Media.BITRATE)
+            }
+            @Suppress("DEPRECATION")
+            add(MediaStore.Audio.Media.DATA)
+        }.toTypedArray()
+
+        val rowEntity = runCatching {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val albumIdIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val dateIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val yearIdx = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+                val trackIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
+                val relPathIdx = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                val bitrateIdx = cursor.getColumnIndex(MediaStore.Audio.Media.BITRATE)
+                @Suppress("DEPRECATION")
+                val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+
+                val id = if (idIdx >= 0) cursor.getLong(idIdx) else (uri.lastPathSegment?.toLongOrNull() ?: return@use null)
+                val prev = trackDao.getById(id)
+                val fileName = (if (nameIdx >= 0) cursor.getString(nameIdx) else null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: fallbackFileName?.takeIf { it.isNotBlank() }
+                    ?: "track_$id.flac"
+                val rawTitle = (if (titleIdx >= 0) cursor.getString(titleIdx) else null).orEmpty()
+                val title = rawTitle.takeIf { it.isNotBlank() && it != "<unknown>" }
+                    ?: fallbackTitle?.takeIf { it.isNotBlank() }
+                    ?: fileName.substringBeforeLast('.')
+                val rawArtist = (if (artistIdx >= 0) cursor.getString(artistIdx) else null).orEmpty()
+                val artist = rawArtist.takeIf { it.isNotBlank() && it != "<unknown>" }
+                    ?: fallbackArtist?.takeIf { it.isNotBlank() }
+                    ?: "Неизвестный артист"
+                val rawAlbum = (if (albumIdx >= 0) cursor.getString(albumIdx) else null).orEmpty()
+                val album = rawAlbum.takeIf { it.isNotBlank() && it != "<unknown>" }
+                    ?: fallbackAlbum?.takeIf { it.isNotBlank() }
+                    ?: "0xSong Wi-Fi"
+                val albumId = if (albumIdIdx >= 0) cursor.getLong(albumIdIdx) else 0L
+                val durationStore = if (durIdx >= 0) cursor.getLong(durIdx) else 0L
+                val durationMs = durationStore.takeIf { it > 0L } ?: fallbackDurationMs.coerceAtLeast(0L)
+                val sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                val dateAddedSec = if (dateIdx >= 0) cursor.getLong(dateIdx).takeIf { it > 0L }
+                    ?: (System.currentTimeMillis() / 1000L) else (System.currentTimeMillis() / 1000L)
+                val mimeType = (if (mimeIdx >= 0) cursor.getString(mimeIdx) else null)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: fallbackMimeType.orEmpty()
+                val year = if (yearIdx >= 0) cursor.getInt(yearIdx) else 0
+                val trackNumber = if (trackIdx >= 0) cursor.getInt(trackIdx) % 1000 else 0
+                val bitrateFromStore = if (bitrateIdx >= 0) cursor.getInt(bitrateIdx) else 0
+
+                val folderPath = when {
+                    dataIdx >= 0 && !cursor.getString(dataIdx).isNullOrBlank() ->
+                        File(cursor.getString(dataIdx)).parent.orEmpty().ifBlank { "/storage/emulated/0/Music/0xSong" }
+                    relPathIdx >= 0 && !cursor.getString(relPathIdx).isNullOrBlank() ->
+                        cursor.getString(relPathIdx).trimEnd('/')
+                    else -> "Music/0xSong"
+                }
+
+                val codecLabel = inferCodecLabel(mimeType, fileName)
+                val estimatedBitrate = when {
+                    bitrateFromStore > 1000 -> bitrateFromStore
+                    durationMs > 1000 && sizeBytes > 0 -> ((sizeBytes * 8L * 1000L) / durationMs).toInt()
+                    else -> 0
+                }
+
+                TrackEntity(
+                    id = id,
+                    contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString(),
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    albumId = albumId,
+                    durationMs = durationMs,
+                    sizeBytes = sizeBytes,
+                    dateAddedSec = dateAddedSec,
+                    folderPath = folderPath,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    codecLabel = codecLabel,
+                    bitrateBps = estimatedBitrate,
+                    sampleRateHz = prev?.sampleRateHz ?: 0,
+                    bitDepth = prev?.bitDepth ?: 0,
+                    channels = prev?.channels ?: 2,
+                    replayGainTrackDb = prev?.replayGainTrackDb,
+                    replayGainAlbumDb = prev?.replayGainAlbumDb,
+                    year = year,
+                    trackNumber = trackNumber,
+                    isFavorite = prev?.isFavorite ?: false,
+                    isExcludedFromShuffle = prev?.isExcludedFromShuffle ?: false,
+                    playCount = prev?.playCount ?: 0,
+                    skipCount = prev?.skipCount ?: 0,
+                    lastPlayedAtMs = prev?.lastPlayedAtMs ?: 0L,
+                    embeddedLyrics = prev?.embeddedLyrics,
+                    detailsProbed = false
+                )
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val (probed, _) = probeInternal(rowEntity)
+        trackDao.upsert(probed)
+        probed
+    }
+
     private fun computeProbedEntity(track: TrackEntity): TrackEntity = probeInternal(track).first
 
     private fun probeInternal(track: TrackEntity): Pair<TrackEntity, FlacStreamInfo?> {

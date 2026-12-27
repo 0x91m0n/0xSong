@@ -61,6 +61,7 @@ fun TrackRow(
     onToggleShuffleExclude: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onRemoveFromPlaylist: (() -> Unit)? = null,
+    onShareOverWifi: (() -> Unit)? = null,
     onShowInspector: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -184,6 +185,12 @@ fun TrackRow(
                         onClick = { menuExpanded = false; it() }
                     )
                 }
+                onShareOverWifi?.let {
+                    DropdownMenuItem(
+                        text = { Text("Отправить по Wi-Fi", color = pal.textPrimary) },
+                        onClick = { menuExpanded = false; it() }
+                    )
+                }
                 onToggleFavorite?.let {
                     DropdownMenuItem(
                         leadingIcon = {
@@ -239,7 +246,17 @@ fun AlbumArtThumb(
 
     val request = remember(uri, contentUri, trackId, sizePx, crossfadeMs) {
         if (uri.isNullOrBlank() && contentUri.isNullOrBlank()) null
-        else if (!contentUri.isNullOrBlank() && !uri.isNullOrBlank() && trackId != null) {
+        else if (uri?.startsWith("http") == true || contentUri?.startsWith("http") == true) {
+            val httpUrl = if (uri?.startsWith("http") == true) uri else contentUri
+            ImageRequest.Builder(context)
+                .data(httpUrl)
+                .size(sizePx, sizePx)
+                .allowRgb565(true)
+                .apply {
+                    if (crossfadeMs > 0) crossfade(crossfadeMs) else crossfade(false)
+                }
+                .build()
+        } else if (!contentUri.isNullOrBlank() && !uri.isNullOrBlank() && trackId != null) {
             val cacheKey = "thumb_${trackId}_$sizePx"
             ImageRequest.Builder(context)
                 .data(TrackThumbKey(contentUri, uri, sizePx))

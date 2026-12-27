@@ -22,6 +22,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,8 +48,11 @@ fun ShuffleLabScreen(
     activeMode: ShuffleMode,
     deckMeta: ShuffleDeckMetaEntity?,
     deckEntries: List<ShuffleDeckEntryEntity>,
+    demoteChronicSkipsInWave: Boolean = false,
+    chronicSkipCount: Int = 0,
     onBack: () -> Unit,
     onSelectMode: (ShuffleMode) -> Unit,
+    onToggleDemoteChronicSkips: (Boolean) -> Unit = {},
     onReshufflePlay: () -> Unit,
     onRestoreExcluded: (TrackEntity) -> Unit
 ) {
@@ -65,7 +70,7 @@ fun ShuffleLabScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(pal.background),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 156.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -157,6 +162,38 @@ fun ShuffleLabScreen(
                         }
                     }
                 }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(pal.surface)
+                    .border(1.dp, pal.hairline, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Учитывать кладбище скипов",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = pal.textPrimary
+                    )
+                    Text(
+                        text = "Мягко сдвигает в хвост волны только хронически скипаемые треки (≤ 15 сек, разные дни, без лайков · сейчас: $chronicSkipCount)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = pal.textSecondary
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Switch(
+                    checked = demoteChronicSkipsInWave,
+                    onCheckedChange = onToggleDemoteChronicSkips,
+                    colors = SwitchDefaults.colors(checkedThumbColor = pal.onAccent, checkedTrackColor = pal.accent)
+                )
             }
         }
 

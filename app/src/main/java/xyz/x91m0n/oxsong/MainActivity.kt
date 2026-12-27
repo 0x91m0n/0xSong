@@ -101,9 +101,11 @@ import xyz.x91m0n.oxsong.data.prefs.UiMode
 import xyz.x91m0n.oxsong.data.repo.MusicRepository
 import xyz.x91m0n.oxsong.domain.mixes.AudioDnaReport
 import xyz.x91m0n.oxsong.domain.mixes.SmartMix
+import xyz.x91m0n.oxsong.domain.mixes.SmartMixEngine
 import xyz.x91m0n.oxsong.domain.mixes.YearReviewReport
 import xyz.x91m0n.oxsong.playback.PlaybackSource
 import xyz.x91m0n.oxsong.playback.PlaybackSourceKind
+import xyz.x91m0n.oxsong.playback.sync.SyncPlayRole
 import xyz.x91m0n.oxsong.ui.components.HeroCoverFlightOverlay
 import xyz.x91m0n.oxsong.ui.components.MiniPlayer
 import xyz.x91m0n.oxsong.ui.components.MotionPresets
@@ -120,6 +122,7 @@ import xyz.x91m0n.oxsong.ui.screens.FolderSourcesScreen
 import xyz.x91m0n.oxsong.ui.screens.HomeScreen
 import xyz.x91m0n.oxsong.ui.screens.LyricsEditorScreen
 import xyz.x91m0n.oxsong.ui.screens.NowPlayingScreen
+import xyz.x91m0n.oxsong.ui.screens.P2pSyncScreen
 import xyz.x91m0n.oxsong.ui.screens.PlaylistDetailScreen
 import xyz.x91m0n.oxsong.ui.screens.QueueScreen
 import xyz.x91m0n.oxsong.ui.screens.SettingsScreen
@@ -174,6 +177,10 @@ private fun OxSongRoot(app: OxSongApp) {
     val events by repo.recentEventsFlow.collectAsState(initial = emptyList())
     val artistCacheList by repo.artistCacheFlow.collectAsState(initial = emptyList())
     val cacheState by app.cacheCompiler.state.collectAsState()
+    val p2pState by app.p2pTransferManager.state.collectAsState()
+    val p2pPeers by app.p2pTransferManager.discovery.peers.collectAsState()
+    val wifiDirectState by app.p2pTransferManager.wifiDirect.state.collectAsState()
+    val syncState by app.syncPlayController.state.collectAsState()
     val pb by player.state.collectAsState()
 
     val filteredLib = remember(allTracks, settings.excludedFolderPaths, settings.folderAsAlbumPaths) {
@@ -237,6 +244,16 @@ private fun OxSongRoot(app: OxSongApp) {
     }
     var yearReview by remember {
         mutableStateOf<YearReviewReport?>(null)
+    }
+    val chronicSkipIds = remember(tracks, events, settings.earlySkipThresholdSec) {
+        SmartMixEngine.computeChronicSkipIds(
+            tracks = tracks,
+            events = events,
+            earlyThresholdMs = settings.earlySkipThresholdSec * 1000L
+        )
+    }
+    SideEffect {
+        player.chronicSkipIdsProvider = { chronicSkipIds }
     }
     LaunchedEffect(tracks, events) {
         if (tracks.isEmpty()) {
@@ -508,6 +525,7 @@ private fun OxSongRoot(app: OxSongApp) {
                         activeDeviceBadge = pb.activeDeviceBadge,
                         activeRoute = activeRoute,
                         cacheCompilingPercent = compilingPct,
+                        p2pLive = p2pState.isHosting || syncState.role != SyncPlayRole.IDLE,
                         onNavigate = { route ->
                             scope.launch { drawerState.close() }
                             navigateTo(route)
@@ -641,6 +659,10 @@ private fun OxSongRoot(app: OxSongApp) {
                                             onToggleFavorite = { t -> scope.launch(Dispatchers.IO) { repo.setFavorite(t.id, !t.isFavorite) } },
                                             onToggleShuffleExclude = { t -> scope.launch(Dispatchers.IO) { repo.setExcludedFromShuffle(t.id, !t.isExcludedFromShuffle) } },
                                             onAddToPlaylist = { playlistPickerTrack = it },
+                                            onShareOverWifi = { t ->
+                                                app.p2pTransferManager.stageTracksForSharing(listOf(t), null)
+                                                navigateTo("p2p_sync")
+                                            },
                                             onShowInspector = { openInspector(it) }
                                         )
 
@@ -675,6 +697,10 @@ private fun OxSongRoot(app: OxSongApp) {
                                             onImportAutoPlaylists = { runAutoPlaylistImport() },
                                             onOpenFolderSources = { navigateTo("folders") },
                                             onOpenYearReview = { navigateTo("year_review") },
+                                            onForgiveSkips = { t ->
+                                                scope.launch(Dispatchers.IO) { repo.forgiveTrackSkips(t.id) }
+                                                Toast.makeText(context, "Скипы «${t.title}» прощены", Toast.LENGTH_SHORT).show()
+                                            },
                                             onExcludeFromShuffle = { t ->
                                                 scope.launch(Dispatchers.IO) { repo.setExcludedFromShuffle(t.id, true) }
                                                 Toast.makeText(context, "«${t.title}» скрыт из перемешивания", Toast.LENGTH_SHORT).show()
@@ -783,6 +809,12 @@ private fun OxSongRoot(app: OxSongApp) {
                                                     }
                                                 }
                                             },
+                                            onSharePlaylistOverWifi = {
+                                                if (plTracks.isNotEmpty()) {
+                                                    app.p2pTransferManager.stageTracksForSharing(plTracks, playlist.name)
+                                                    navigateTo("p2p_sync")
+                                                }
+                                            },
                                             onRenamePlaylist = { newName ->
                                                 scope.launch(Dispatchers.IO) { repo.renamePlaylist(playlist.id, newName) }
                                             },
@@ -839,15 +871,62 @@ private fun OxSongRoot(app: OxSongApp) {
                                     onRemove = { player.removeFromQueue(it) }
                                 )
 
+                                "p2p_sync" -> P2pSyncScreen(
+                                    p2pState = p2pState,
+                                    discoveredPeers = p2pPeers,
+                                    wifiDirectState = wifiDirectState,
+                                    syncState = syncState,
+                                    playlists = playlists,
+                                    crossRefs = playlistRefs,
+                                    allTracks = allTracks,
+                                    onBack = { activeRoute = navHistory.removeLastOrNull() ?: "home" },
+                                    onStartDiscovery = { app.p2pTransferManager.discovery.startDiscovery() },
+                                    onStopDiscovery = { app.p2pTransferManager.discovery.stopDiscovery() },
+                                    onWifiDirectDiscover = { app.p2pTransferManager.wifiDirect.startDiscovery() },
+                                    onWifiDirectCreateGroup = { app.p2pTransferManager.wifiDirect.createGroup() },
+                                    onWifiDirectConnect = { addr -> app.p2pTransferManager.wifiDirect.connect(addr) },
+                                    onStageTracks = { list, name -> app.p2pTransferManager.stageTracksForSharing(list, name) },
+                                    onStopSharing = { app.p2pTransferManager.stopSharing() },
+                                    onReceiveFromPeer = { ip, port ->
+                                        app.p2pTransferManager.receiveFromPeer(ip, port) { summary ->
+                                            Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    onStartSyncHost = { app.syncPlayController.startHost() },
+                                    onJoinSyncHost = { ip, port -> app.syncPlayController.joinHost(ip, port) },
+                                    onStopSync = { app.syncPlayController.stopSession() },
+                                    onAudioOffsetChanged = { app.syncPlayController.setAudioOffsetMs(it) },
+                                    onAutoSaveChanged = { app.syncPlayController.setAutoSaveStreamedTracks(it) },
+                                    onSaveCurrentRemoteTrack = { app.syncPlayController.saveCurrentRemoteTrack() }
+                                )
+
                                 "shuffle_lab" -> ShuffleLabScreen(
                                     tracks = tracks,
                                     activeMode = settings.shuffleMode,
                                     deckMeta = deckMeta,
                                     deckEntries = deckEntries,
+                                    demoteChronicSkipsInWave = settings.demoteChronicSkipsInWave,
+                                    chronicSkipCount = chronicSkipIds.size,
                                     onBack = { activeRoute = navHistory.removeLastOrNull() ?: "home" },
                                     onSelectMode = { mode ->
                                         app.settingsStore.update { it.copy(shuffleMode = mode) }
-                                        scope.launch(Dispatchers.IO) { repo.dealNewDeck(mode = mode, tracksOverride = tracks) }
+                                        scope.launch(Dispatchers.IO) {
+                                            repo.dealNewDeck(
+                                                mode = mode,
+                                                tracksOverride = tracks,
+                                                chronicSkipTrackIds = chronicSkipIds
+                                            )
+                                        }
+                                    },
+                                    onToggleDemoteChronicSkips = { enabled ->
+                                        app.settingsStore.update { it.copy(demoteChronicSkipsInWave = enabled) }
+                                        scope.launch(Dispatchers.IO) {
+                                            repo.dealNewDeck(
+                                                mode = settings.shuffleMode,
+                                                tracksOverride = tracks,
+                                                chronicSkipTrackIds = if (enabled) chronicSkipIds else emptySet()
+                                            )
+                                        }
                                     },
                                     onReshufflePlay = { if (tracks.isNotEmpty()) player.startShuffleDeck(tracks, settings.shuffleMode) },
                                     onRestoreExcluded = { t -> scope.launch(Dispatchers.IO) { repo.setExcludedFromShuffle(t.id, false) } }
@@ -874,6 +953,10 @@ private fun OxSongRoot(app: OxSongApp) {
                                     yearReview = yearReview,
                                     onBack = { activeRoute = navHistory.removeLastOrNull() ?: "home" },
                                     onOpenYearReview = { navigateTo("year_review") },
+                                    onForgiveSkips = { t ->
+                                        scope.launch(Dispatchers.IO) { repo.forgiveTrackSkips(t.id) }
+                                        Toast.makeText(context, "Скипы «${t.title}» прощены", Toast.LENGTH_SHORT).show()
+                                    },
                                     onExcludeFromShuffle = { t ->
                                         scope.launch(Dispatchers.IO) { repo.setExcludedFromShuffle(t.id, true) }
                                         Toast.makeText(context, "«${t.title}» скрыт из перемешивания", Toast.LENGTH_SHORT).show()
@@ -999,7 +1082,7 @@ private fun OxSongRoot(app: OxSongApp) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(pal.surface.copy(alpha = 0.96f))
+                                    .background(pal.surface)
                             ) {
                                 if (pal.isNewYear) {
                                     Box(
