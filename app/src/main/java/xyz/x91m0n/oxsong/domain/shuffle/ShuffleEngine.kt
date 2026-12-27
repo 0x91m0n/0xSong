@@ -283,13 +283,9 @@ class ShuffleEngine(
         private const val MS_PER_DAY = 86_400_000.0
 
         fun normalizePrimaryArtist(artist: String): String {
-            return artist
-                .lowercase()
-                .split(Regex("\\s*(?:&|,|feat\\.|ft\\.| x |×)\\s*"))
-                .firstOrNull()
-                ?.trim()
-                .orEmpty()
-                .ifBlank { "unknown" }
+            return xyz.x91m0n.oxsong.domain.artists.ArtistParser.normalizeKey(
+                xyz.x91m0n.oxsong.domain.artists.ArtistParser.primaryArtist(artist)
+            )
         }
     }
 }

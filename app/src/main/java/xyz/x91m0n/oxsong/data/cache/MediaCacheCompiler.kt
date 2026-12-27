@@ -97,7 +97,7 @@ class MediaCacheCompiler(
         val total = tracks.size
         val probed = tracks.count { it.detailsProbed }
         val compiledCovers = MediaStoreThumbnailFetcher.countCompiledTracks(context, tracks)
-        val uniqueArtists = tracks.map { it.artist }.distinct().size
+        val uniqueArtists = xyz.x91m0n.oxsong.domain.artists.ArtistParser.groupTracksByArtist(tracks).size
         val cachedLyrics = tracks.count { !it.embeddedLyrics.isNullOrBlank() }
         val diskBytes = MediaStoreThumbnailFetcher.compiledCacheBytes(context)
         return CacheHealthSnapshot(
@@ -129,7 +129,9 @@ class MediaCacheCompiler(
 
             val unprobed = if (options.probeMetadata) tracks.filter { !it.detailsProbed } else emptyList()
             val coverTargets = if (options.compileCovers) tracks else emptyList()
-            val artistTargets = if (options.fetchArtistPhotos) tracks.map { it.artist }.distinct() else emptyList()
+            val artistTargets = if (options.fetchArtistPhotos) {
+                xyz.x91m0n.oxsong.domain.artists.ArtistParser.groupTracksByArtist(tracks).map { it.displayName }
+            } else emptyList()
             val lyricTargets = if (options.fetchLyrics) tracks.filter { it.embeddedLyrics.isNullOrBlank() } else emptyList()
 
             val grandTotal = (unprobed.size + coverTargets.size + artistTargets.size + lyricTargets.size).coerceAtLeast(1)

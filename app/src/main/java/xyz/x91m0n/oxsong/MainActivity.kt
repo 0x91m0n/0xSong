@@ -99,6 +99,7 @@ import xyz.x91m0n.oxsong.data.prefs.PlayerOpenStyle
 import xyz.x91m0n.oxsong.data.prefs.SnowfallMode
 import xyz.x91m0n.oxsong.data.prefs.UiMode
 import xyz.x91m0n.oxsong.data.repo.MusicRepository
+import xyz.x91m0n.oxsong.domain.artists.ArtistParser
 import xyz.x91m0n.oxsong.domain.mixes.AudioDnaReport
 import xyz.x91m0n.oxsong.domain.mixes.SmartMix
 import xyz.x91m0n.oxsong.domain.mixes.SmartMixEngine
@@ -114,6 +115,7 @@ import xyz.x91m0n.oxsong.ui.components.OxSongDrawerContent
 import xyz.x91m0n.oxsong.ui.components.StreamInspectorSheet
 import xyz.x91m0n.oxsong.ui.components.TactileBox
 import xyz.x91m0n.oxsong.ui.screens.AnimationLabScreen
+import xyz.x91m0n.oxsong.ui.screens.ArtistDetailScreen
 import xyz.x91m0n.oxsong.ui.screens.CacheCompilerScreen
 import xyz.x91m0n.oxsong.ui.screens.CollectionHubScreen
 import xyz.x91m0n.oxsong.ui.screens.EqualizerScreen
@@ -195,7 +197,12 @@ private fun OxSongRoot(app: OxSongApp) {
     }
 
     val artistPhotos = remember(artistCacheList) {
-        artistCacheList.associate { it.artistName to it.imageUrl }
+        buildMap<String, String?> {
+            for (item in artistCacheList) {
+                put(ArtistParser.normalizeKey(item.artistName), item.imageUrl)
+                put(item.artistName, item.imageUrl)
+            }
+        }
     }
 
     val basePalette = remember(settings.themeId) { paletteFor(settings.themeId) }
@@ -308,8 +315,12 @@ private fun OxSongRoot(app: OxSongApp) {
 
     val currentArtist = pb.currentTrack?.artist
     LaunchedEffect(currentArtist) {
-        if (!currentArtist.isNullOrBlank() && !artistPhotos.containsKey(currentArtist)) {
-            withContext(Dispatchers.IO) { repo.fetchAndCacheArtistPhoto(currentArtist) }
+        if (!currentArtist.isNullOrBlank()) {
+            val primary = ArtistParser.primaryArtist(currentArtist)
+            val key = ArtistParser.normalizeKey(primary)
+            if (!artistPhotos.containsKey(key)) {
+                withContext(Dispatchers.IO) { repo.fetchAndCacheArtistPhoto(primary) }
+            }
         }
     }
 
@@ -349,6 +360,7 @@ private fun OxSongRoot(app: OxSongApp) {
     var importReportDialog by remember { mutableStateOf<PlaylistImportReport?>(null) }
     var importFromAutoScan by remember { mutableStateOf(false) }
     var selectedPlaylistId by remember { mutableStateOf<Long?>(null) }
+    var selectedArtistKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(playlists.size, playlistRefs.size, settings.syncedFavoritesPlaylistVersion) {
         if (settings.syncedFavoritesPlaylistVersion < 2 && playlists.isNotEmpty() && playlistRefs.isNotEmpty()) {
@@ -692,6 +704,10 @@ private fun OxSongRoot(app: OxSongApp) {
                                                 selectedPlaylistId = id
                                                 navigateTo("playlist_detail")
                                             },
+                                            onOpenArtist = { key ->
+                                                selectedArtistKey = key
+                                                navigateTo("artist_detail")
+                                            },
                                             onCreatePlaylist = { name -> scope.launch(Dispatchers.IO) { repo.createPlaylist(name) } },
                                             onOpenImportDialog = { showImportPickerDialog = true },
                                             onImportAutoPlaylists = { runAutoPlaylistImport() },
@@ -765,7 +781,71 @@ private fun OxSongRoot(app: OxSongApp) {
                                 label = "secondaryCrossfade"
                             ) { route ->
                                 when (route) {
-                                    "playlist_detail" -> {
+                                    "artist_detail" -> {
+                                    val artistGroup = remember(allTracks, selectedArtistKey) {
+                                        val key = selectedArtistKey ?: return@remember null
+                                        ArtistParser.groupTracksByArtist(allTracks).firstOrNull { it.key == key }
+                                    }
+                                    if (artistGroup == null) {
+                                        LaunchedEffect(Unit) {
+                                            activeRoute = navHistory.removeLastOrNull() ?: "collection"
+                                        }
+                                    } else {
+                                        val photo = artistPhotos[artistGroup.key] ?: artistPhotos[artistGroup.displayName]
+                                        ArtistDetailScreen(
+                                            group = artistGroup,
+                                            artistPhotoUrl = photo,
+                                            currentTrackId = pb.currentTrack?.id,
+                                            onRequestArtistPhoto = { name ->
+                                                scope.launch(Dispatchers.IO) { repo.fetchAndCacheArtistPhoto(name) }
+                                            },
+                                            onBack = { activeRoute = navHistory.removeLastOrNull() ?: "collection" },
+                                            onPlayTrack = { list, track ->
+                                                player.playTrackFromList(
+                                                    tracks = list,
+                                                    track = track,
+                                                    reason = artistGroup.displayName,
+                                                    source = PlaybackSource(PlaybackSourceKind.ARTIST, artistGroup.displayName)
+                                                )
+                                            },
+                                            onShuffleTracks = { list ->
+                                                player.startShuffleDeck(
+                                                    tracks = list,
+                                                    mode = settings.shuffleMode,
+                                                    persistAsLibraryDeck = false,
+                                                    source = PlaybackSource(PlaybackSourceKind.ARTIST, artistGroup.displayName)
+                                                )
+                                            },
+                                            onAddAllToFavorites = {
+                                                scope.launch(Dispatchers.IO) {
+                                                    val ids = artistGroup.tracks.map { it.id }
+                                                    repo.setTracksFavorite(ids, true)
+                                                    withContext(Dispatchers.Main) {
+                                                        Toast.makeText(context, "Добавлено в «Нравится»: ${ids.size} тр.", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            },
+                                            onShareAllOverWifi = {
+                                                if (artistGroup.tracks.isNotEmpty()) {
+                                                    app.p2pTransferManager.stageTracksForSharing(artistGroup.tracks, artistGroup.displayName)
+                                                    navigateTo("p2p_sync")
+                                                }
+                                            },
+                                            onPlayNext = { player.playNextInQueue(it) },
+                                            onAddToQueue = { player.addToQueue(it) },
+                                            onToggleFavorite = { t -> scope.launch(Dispatchers.IO) { repo.setFavorite(t.id, !t.isFavorite) } },
+                                            onToggleShuffleExclude = { t -> scope.launch(Dispatchers.IO) { repo.setExcludedFromShuffle(t.id, !t.isExcludedFromShuffle) } },
+                                            onAddToPlaylist = { playlistPickerTrack = it },
+                                            onShareOverWifi = { t ->
+                                                app.p2pTransferManager.stageTracksForSharing(listOf(t), null)
+                                                navigateTo("p2p_sync")
+                                            },
+                                            onShowInspector = { openInspector(it) }
+                                        )
+                                    }
+                                }
+
+                                "playlist_detail" -> {
                                     val playlist = playlists.firstOrNull { it.id == selectedPlaylistId }
                                     if (playlist == null) {
                                         LaunchedEffect(Unit) {
@@ -1152,7 +1232,10 @@ private fun OxSongRoot(app: OxSongApp) {
                         uiMode = settings.uiMode,
                         positionMsFlow = player.positionMs,
                         waveformBarsFlow = player.waveformBars,
-                        artistPhotoUrl = pb.currentTrack?.artist?.let { artistPhotos[it] },
+                        artistPhotoUrl = pb.currentTrack?.artist?.let {
+                            val primary = ArtistParser.primaryArtist(it)
+                            artistPhotos[ArtistParser.normalizeKey(primary)] ?: artistPhotos[it]
+                        },
                         showWaveform = settings.showWaveformSeekbar,
                         showSnow = showSnow,
                         dominantBackdropColor = coverBackdropColor,

@@ -147,12 +147,7 @@ class OnlineMetadataClient(
 
     companion object {
         fun primaryArtistDisplay(artist: String): String {
-            return artist
-                .split(Regex("\\s*(?:&|,|feat\\.|ft\\.| x |×)\\s*", RegexOption.IGNORE_CASE))
-                .firstOrNull()
-                ?.trim()
-                .orEmpty()
-                .ifBlank { ShuffleEngine.normalizePrimaryArtist(artist) }
+            return xyz.x91m0n.oxsong.domain.artists.ArtistParser.primaryArtist(artist)
         }
 
         fun cleanTrackTitle(title: String): String {

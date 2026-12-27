@@ -240,13 +240,12 @@ class SmartMixEngine(
         val totalPlays = tracks.sumOf { it.playCount }
         val streak = computeStreakDays(events, nowMs)
 
-        val topArtists = tracks.groupBy { it.artist }
-            .entries
-            .map { (artist, list) ->
+        val topArtists = xyz.x91m0n.oxsong.domain.artists.ArtistParser.groupTracksByArtist(tracks)
+            .map { group ->
                 ArtistStat(
-                    artist = artist,
-                    playCount = list.sumOf { it.playCount },
-                    trackCount = list.size
+                    artist = group.displayName,
+                    playCount = group.tracks.sumOf { it.playCount },
+                    trackCount = group.tracks.size
                 )
             }
             .sortedWith(compareByDescending<ArtistStat> { it.playCount }.thenByDescending { it.trackCount })
@@ -332,7 +331,8 @@ class SmartMixEngine(
         val totalAttempts = totalPlays + totalSkips
         val overallSkipRatePercent = if (totalAttempts > 0) (totalSkips * 100) / totalAttempts else 0
 
-        val uniqueArtists = tracks.map { it.artist.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().size
+        val artistGroups = xyz.x91m0n.oxsong.domain.artists.ArtistParser.groupTracksByArtist(tracks)
+        val uniqueArtists = artistGroups.size
         val avgTrackDurationMs = if (totalTracks > 0) tracks.sumOf { it.durationMs } / totalTracks else 0L
 
         val losslessTracks = tracks.filter { it.isLossless }
@@ -358,13 +358,12 @@ class SmartMixEngine(
         val peakHour = hourly.indices.maxByOrNull { hourly[it] } ?: 20
         val peakWeekdayIndex = weekday.indices.maxByOrNull { weekday[it] } ?: 4
 
-        val topArtists = tracks.groupBy { it.artist }
-            .entries
-            .map { (artist, list) ->
+        val topArtists = xyz.x91m0n.oxsong.domain.artists.ArtistParser.groupTracksByArtist(tracks)
+            .map { group ->
                 ArtistStat(
-                    artist = artist,
-                    playCount = list.sumOf { it.playCount },
-                    trackCount = list.size
+                    artist = group.displayName,
+                    playCount = group.tracks.sumOf { it.playCount },
+                    trackCount = group.tracks.size
                 )
             }
             .sortedWith(compareByDescending<ArtistStat> { it.playCount }.thenByDescending { it.trackCount })

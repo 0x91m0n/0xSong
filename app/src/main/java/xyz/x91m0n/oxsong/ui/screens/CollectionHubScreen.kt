@@ -54,6 +54,7 @@ fun CollectionHubScreen(
     onRequestArtistPhoto: (String) -> Unit,
     onPlayTracks: (List<TrackEntity>, PlaybackSource) -> Unit,
     onOpenPlaylist: (Long) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
     onCreatePlaylist: (String) -> Unit,
     onOpenImportDialog: () -> Unit = {},
     onImportAutoPlaylists: () -> Unit = {},
@@ -116,6 +117,7 @@ fun CollectionHubScreen(
                     tracks = tracks,
                     artistPhotos = artistPhotos,
                     onRequestArtistPhoto = onRequestArtistPhoto,
+                    onOpenArtist = onOpenArtist,
                     onPlayArtist = { list, title -> onPlayTracks(list, PlaybackSource(PlaybackSourceKind.ARTIST, title)) }
                 )
                 CollectionSection.FOLDERS -> FoldersScreen(

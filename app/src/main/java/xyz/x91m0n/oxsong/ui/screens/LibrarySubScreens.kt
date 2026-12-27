@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import xyz.x91m0n.oxsong.data.db.PlaylistEntity
 import xyz.x91m0n.oxsong.data.db.PlaylistTrackCrossRef
 import xyz.x91m0n.oxsong.data.db.TrackEntity
+import xyz.x91m0n.oxsong.domain.artists.ArtistParser
 import xyz.x91m0n.oxsong.playback.QueueItemUi
 import xyz.x91m0n.oxsong.ui.components.AlbumArtThumb
 import xyz.x91m0n.oxsong.ui.components.TrackRow
@@ -183,34 +185,72 @@ fun ArtistsScreen(
     tracks: List<TrackEntity>,
     artistPhotos: Map<String, String?>,
     onRequestArtistPhoto: (String) -> Unit,
+    onOpenArtist: (String) -> Unit = {},
     onPlayArtist: (List<TrackEntity>, String) -> Unit
 ) {
     val pal = LocalOxPalette.current
-    val artists = remember(tracks) {
-        tracks.groupBy { it.artist }
-            .entries
-            .map { (name, list) -> name to list }
-            .sortedByDescending { it.second.size }
+    var searchQuery by remember { mutableStateOf("") }
+    val allArtists = remember(tracks) {
+        ArtistParser.groupTracksByArtist(tracks)
+    }
+    val artists = remember(allArtists, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) allArtists
+        else allArtists.filter { it.displayName.lowercase().contains(q) }
     }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(pal.background),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 156.dp)
     ) {
         item {
-            Text(
-                text = "Исполнители (${artists.size})",
-                style = MaterialTheme.typography.headlineMedium,
-                color = pal.textPrimary,
-                modifier = Modifier.padding(bottom = 12.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 10.dp)
+            ) {
+                Text(
+                    text = "Исполнители",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = pal.textPrimary
+                )
+                Text(
+                    text = "${artists.size}",
+                    fontFamily = OxMonoFont,
+                    fontSize = 13.sp,
+                    color = pal.textMuted,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+            }
+            if (allArtists.size >= 15) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Поиск исполнителя", color = pal.textMuted, fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = pal.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                )
+            }
         }
-        items(artists, key = { it.first }) { (artist, list) ->
-            val photoUrl = artistPhotos[artist]
-            LaunchedEffect(artist) {
-                if (!artistPhotos.containsKey(artist)) {
+        items(artists, key = { it.key }) { group ->
+            val artist = group.displayName
+            val list = group.tracks
+            val photoUrl = artistPhotos[group.key] ?: artistPhotos[artist]
+            LaunchedEffect(group.key) {
+                if (!artistPhotos.containsKey(group.key) && !artistPhotos.containsKey(artist)) {
                     onRequestArtistPhoto(artist)
                 }
             }
@@ -218,7 +258,7 @@ fun ArtistsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { onPlayArtist(list, artist) }
+                    .clickable { onOpenArtist(group.key) }
                     .padding(vertical = 10.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -260,15 +300,38 @@ fun ArtistsScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     val flacCount = list.count { it.isLossless }
+                    val subtitle = buildString {
+                        append(formatTrackCount(list.size))
+                        if (flacCount > 0) append(" · $flacCount FLAC")
+                        if (group.collabTracks.isNotEmpty()) append(" · ${group.collabTracks.size} фит.")
+                    }
                     Text(
-                        text = "${list.size} треков" + if (flacCount > 0) " · $flacCount FLAC" else "",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = pal.textSecondary
+                        color = pal.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(pal.surface)
+                        .border(1.dp, pal.hairline, CircleShape)
+                        .clickable { onPlayArtist(list, artist) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Слушать",
+                        tint = pal.textPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
-        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
