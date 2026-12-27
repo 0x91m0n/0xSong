@@ -1,0 +1,39 @@
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local SDK & machine config
+local.properties
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Compiled artifacts & packages
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.hprof
+
+# Signing keys & secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# Keep Gradle Wrapper jar tracked
+!gradle/wrapper/gradle-wrapper.jar
+
+# OS junk
+.DS_Store
+Thumbs.db

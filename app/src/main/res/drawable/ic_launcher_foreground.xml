@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist vinyl + soundwave glyph for 0xSong -->
+    <path
+        android:fillColor="#F3CFC6"
+        android:pathData="M54,28c-14.36,0 -26,11.64 -26,26s11.64,26 26,26 26,-11.64 26,-26 -11.64,-26 -26,-26zM54,64c-5.52,0 -10,-4.48 -10,-10s4.48,-10 10,-10 10,4.48 10,10 -4.48,10 -10,10z" />
+    <path
+        android:fillColor="#1A1A1D"
+        android:pathData="M54,50a4,4 0,1 0,0.01,0z" />
+    <path
+        android:strokeColor="#1A1A1D"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M37,49c2,-7 8,-12 17,-12" />
+</vector>
